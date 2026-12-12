@@ -1,0 +1,160 @@
+import { MongoClient, type Db, type Collection } from "mongodb";
+import { env, assertRequiredEnv } from "./env.js";
+
+export type UserRole = "customer" | "vendor" | "admin";
+export type SubscriptionPlan = "free" | "premium";
+export type MenuItemStatus = "pending" | "approved" | "rejected" | "inactive";
+export type OrderStatus = "pending" | "accepted" | "rejected" | "cancelled";
+export type TransactionStatus = "pending" | "paid" | "failed" | "refunded" | "cancelled";
+
+export const PIZZA_CATEGORIES = [
+  "Classic Pizzas",
+  "Vegetarian Pizzas",
+  "Meat Lovers",
+  "Specialty / Gourmet Pizzas",
+  "Sides & Appetizers",
+  "Beverages & Desserts",
+] as const;
+
+export type PizzaCategory = (typeof PIZZA_CATEGORIES)[number];
+
+export interface UserDoc {
+  _id?: unknown;
+  id?: string;
+  name: string;
+  email: string;
+  image?: string | null;
+  role: UserRole;
+  isBlocked: boolean;
+  businessName?: string | null;
+  subscriptionPlan: SubscriptionPlan;
+  subscriptionExpiresAt?: string | null;
+  subscriptionCancelAtPeriodEnd?: boolean;
+  stripeCustomerId?: string | null;
+  stripeSubscriptionId?: string | null;
+  createdAt?: Date | string;
+  updatedAt?: Date | string;
+}
+
+export interface MenuItemDoc {
+  id: string;
+  vendorId: string;
+  itemName: string;
+  category: PizzaCategory;
+  description: string;
+  price: number;
+  location: string;
+  images: string[];
+  status: MenuItemStatus;
+  prepTimeMinutes?: number;
+  isVegetarian?: boolean;
+  isSpicy?: boolean;
+  isDemoData?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrderStatusHistoryEntry {
+  status: OrderStatus;
+  timestamp: string;
+  actorRole: UserRole | "system";
+  note?: string;
+}
+
+export interface OrderDoc {
+  id: string;
+  itemId: string;
+  vendorId: string;
+  customerId: string;
+  deliveryDate: string;
+  deliveryAddress: string;
+  message: string;
+  status: OrderStatus;
+  statusHistory: OrderStatusHistoryEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TransactionDoc {
+  id: string;
+  vendorId: string;
+  plan: "premium";
+  amount: number;
+  currency: string;
+  stripeSessionId: string;
+  stripeSubscriptionId?: string | null;
+  processedEventIds?: string[];
+  status: TransactionStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+let client: MongoClient | null = null;
+let database: Db | null = null;
+
+export async function connectMongo(): Promise<Db> {
+  if (database) return database;
+  assertRequiredEnv();
+
+  client = new MongoClient(env.mongodbUri, {
+    serverSelectionTimeoutMS: 8000,
+  });
+  await client.connect();
+  database = client.db(env.mongodbDbName);
+  await database.command({ ping: 1 });
+  await ensureIndexes(database);
+  return database;
+}
+
+export function getDb(): Db {
+  if (!database) {
+    throw new Error("MongoDB is not connected. Call connectMongo() before handling requests.");
+  }
+  return database;
+}
+
+export function isMongoConnected(): boolean {
+  return Boolean(database);
+}
+
+/**
+ * Better Auth MongoDB adapter stores users in the "user" collection by default.
+ */
+export function usersCol(): Collection<UserDoc> {
+  return getDb().collection<UserDoc>("user");
+}
+
+export function menuItemsCol(): Collection<MenuItemDoc> {
+  return getDb().collection<MenuItemDoc>("menuItems");
+}
+
+export function ordersCol(): Collection<OrderDoc> {
+  return getDb().collection<OrderDoc>("orders");
+}
+
+export function transactionsCol(): Collection<TransactionDoc> {
+  return getDb().collection<TransactionDoc>("transactions");
+}
+
+export function normalizeUserId(u: UserDoc): string {
+  return String(u.id || u._id || "");
+}
+
+async function ensureIndexes(db: Db): Promise<void> {
+  await Promise.all([
+    db.collection("menuItems").createIndex({ id: 1 }, { unique: true }),
+    db.collection("menuItems").createIndex({ status: 1, category: 1, price: 1 }),
+    db.collection("menuItems").createIndex({ vendorId: 1, status: 1 }),
+    db.collection("menuItems").createIndex({ location: 1 }),
+    db.collection("orders").createIndex({ id: 1 }, { unique: true }),
+    db.collection("orders").createIndex({ customerId: 1, createdAt: -1 }),
+    db.collection("orders").createIndex({ vendorId: 1, status: 1, createdAt: -1 }),
+    db.collection("orders").createIndex(
+      { customerId: 1, itemId: 1, deliveryDate: 1 },
+      { partialFilterExpression: { status: { $in: ["pending", "accepted"] } } }
+    ),
+    db.collection("transactions").createIndex({ id: 1 }, { unique: true }),
+    db.collection("transactions").createIndex({ stripeSessionId: 1 }, { unique: true }),
+    db.collection("transactions").createIndex({ vendorId: 1, createdAt: -1 }),
+  ]);
+}
