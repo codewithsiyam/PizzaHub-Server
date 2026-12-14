@@ -2,7 +2,7 @@ import express from "express";
 import cors from "cors";
 import { toNodeHandler } from "better-auth/node";
 import { env } from "./config/env.js";
-import { isMongoConnected } from "./config/db.js";
+import { connectMongo, isMongoConnected } from "./config/db.js";
 import { getAuth } from "./config/auth.js";
 import menuRoutes from "./routes/menu.js";
 import orderRoutes from "./routes/orders.js";
@@ -34,6 +34,20 @@ export function createApp() {
       credentials: true,
     })
   );
+
+  // Ensure shared MongoDB singleton is connected before handling any request (Vercel serverless + persistent Node)
+  app.use(async (_req, res, next) => {
+    try {
+      await connectMongo();
+      next();
+    } catch (err) {
+      res.status(503).json({
+        ok: false,
+        error: "Database Unavailable",
+        message: err instanceof Error ? err.message : "Failed to connect to MongoDB.",
+      });
+    }
+  });
 
   // Better Auth handler mounted on Express BEFORE express.json()
   app.all("/api/auth/*", (req, res, next) => {
