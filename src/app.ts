@@ -55,7 +55,16 @@ export function createApp() {
   app.use(express.json({ limit: "8mb" }));
   app.use(express.urlencoded({ extended: true, limit: "8mb" }));
 
-  // Health endpoint — reports MongoDB as active storage provider
+  // Root & Health endpoints — reports MongoDB as active storage provider
+  app.get("/", (_req, res) => {
+    res.json({
+      ok: true,
+      service: "pizzahub-server",
+      storage: isMongoConnected() ? "mongodb" : "disconnected",
+      health: "/api/health",
+    });
+  });
+
   app.get("/api/health", (_req, res) => {
     const connected = isMongoConnected();
     res.status(connected ? 200 : 503).json({
