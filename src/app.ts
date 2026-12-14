@@ -52,6 +52,39 @@ export function createApp() {
   // Better Auth handler mounted on Express BEFORE express.json()
   app.all("/api/auth/*", (req, res, next) => {
     try {
+      if (req.path.startsWith("/api/auth/callback/") && env.clientOrigin) {
+        const origWriteHead = res.writeHead.bind(res);
+        res.writeHead = ((...args: Parameters<typeof res.writeHead>) => {
+          const rawLoc = res.getHeader("location");
+          const rawOtt = res.getHeader("set-ott");
+          if (typeof rawLoc === "string" && rawLoc) {
+            let finalLoc = rawLoc;
+            if (
+              finalLoc === "/" ||
+              finalLoc === env.betterAuthUrl ||
+              finalLoc === `${env.betterAuthUrl}/`
+            ) {
+              finalLoc = `${env.clientOrigin}/dashboard`;
+            } else if (finalLoc.startsWith("/?")) {
+              finalLoc = `${env.clientOrigin}/sign-in${finalLoc.slice(1)}`;
+            } else if (finalLoc.startsWith("/")) {
+              finalLoc = `${env.clientOrigin}${finalLoc}`;
+            }
+            if (typeof rawOtt === "string" && rawOtt && finalLoc.startsWith(env.clientOrigin)) {
+              try {
+                const parsed = new URL(finalLoc);
+                parsed.searchParams.set("ott", rawOtt);
+                finalLoc = parsed.toString();
+                res.removeHeader("set-ott");
+              } catch {
+                // Keep finalLoc unchanged if URL parsing fails
+              }
+            }
+            res.setHeader("location", finalLoc);
+          }
+          return origWriteHead(...args);
+        }) as typeof res.writeHead;
+      }
       const handler = toNodeHandler(getAuth());
       return handler(req, res);
     } catch (err) {

@@ -1,6 +1,7 @@
 import { betterAuth } from "better-auth";
 import { mongodbAdapter } from "better-auth/adapters/mongodb";
-import { jwt } from "better-auth/plugins";
+import { getOAuthState } from "better-auth/api";
+import { bearer, jwt, oneTimeToken } from "better-auth/plugins";
 import { env } from "./env.js";
 import { getDb } from "./db.js";
 
@@ -10,6 +11,18 @@ function createAuthInstance() {
     baseURL: env.betterAuthUrl,
     secret: env.betterAuthSecret || "local-dev-only-change-in-production-32chars",
     trustedOrigins: [env.clientOrigin, env.betterAuthUrl],
+    onAPIError: {
+      errorURL: `${env.clientOrigin}/sign-in`,
+    },
+    account: {
+      storeStateStrategy: "database",
+      skipStateCookieCheck: true,
+      accountLinking: {
+        enabled: true,
+        trustedProviders: ["google"],
+        requireLocalEmailVerified: false,
+      },
+    },
     advanced: {
       defaultCookieAttributes: {
         sameSite: env.nodeEnv === "production" ? "none" : "lax",
@@ -66,13 +79,25 @@ function createAuthInstance() {
       user: {
         create: {
           before: async (user) => {
+            // Read verified OAuth additionalData when signing up via Google OAuth
+            const oauthState = (await getOAuthState().catch(() => null)) as
+              | Record<string, unknown>
+              | null;
+            const userRec = user as Record<string, unknown>;
+            const requested = userRec.role ?? oauthState?.role;
             // Strictly forbid public self-registration as admin
-            const requested = (user as Record<string, unknown>).role;
             const safeRole = requested === "vendor" ? "vendor" : "customer";
+            const rawBiz = userRec.businessName ?? oauthState?.businessName;
+            const safeBiz =
+              safeRole === "vendor" && typeof rawBiz === "string" && rawBiz.trim()
+                ? rawBiz.trim()
+                : undefined;
+
             return {
               data: {
                 ...user,
                 role: safeRole,
+                ...(safeBiz ? { businessName: safeBiz } : {}),
                 isBlocked: false,
                 subscriptionPlan: "free",
                 subscriptionExpiresAt: null,
@@ -94,6 +119,11 @@ function createAuthInstance() {
       },
     },
     plugins: [
+      bearer(),
+      oneTimeToken({
+        expiresIn: 3,
+        setOttHeaderOnNewSession: true,
+      }),
       jwt({
         jwt: {
           issuer: env.betterAuthUrl,
