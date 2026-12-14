@@ -17,12 +17,17 @@
   },
   "dependencies": {
     "@google/genai": "^1.0.0",
+    "approve": "^0.0.12",
     "better-auth": "^1.2.5",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
+    "esbuild": "^0.28.2",
     "express": "^4.21.2",
     "jose": "^6.0.10",
+    "ls": "^1.0.0",
     "mongodb": "^6.15.0",
+    "protobufjs": "^8.8.1",
+    "scripts": "^0.1.0",
     "stripe": "^18.0.0",
     "zod": "^3.24.2"
   },
