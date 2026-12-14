@@ -1,7 +1,8 @@
 import type { Request, Response, NextFunction } from "express";
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import { createLocalJWKSet, createRemoteJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 import { ObjectId } from "mongodb";
 import { env } from "../config/env.js";
+import { getAuth } from "../config/auth.js";
 import { usersCol, normalizeUserId, type UserDoc, type UserRole } from "../config/db.js";
 
 export interface AuthenticatedUser {
@@ -25,9 +26,18 @@ declare global {
   }
 }
 
+let cachedLocalJwks: ReturnType<typeof createLocalJWKSet> | null = null;
 let remoteJwks: ReturnType<typeof createRemoteJWKSet> | null = null;
 
-function getJwks() {
+async function getLocalJwks(forceRefresh = false) {
+  if (!cachedLocalJwks || forceRefresh) {
+    const jwks = (await getAuth().api.getJwks()) as JSONWebKeySet;
+    cachedLocalJwks = createLocalJWKSet(jwks);
+  }
+  return cachedLocalJwks;
+}
+
+function getRemoteJwks() {
   if (!remoteJwks) {
     remoteJwks = createRemoteJWKSet(new URL(env.betterAuthJwksUrl));
   }
@@ -54,11 +64,24 @@ async function findAuthoritativeUser(userId: string, email?: string): Promise<Us
 }
 
 export async function verifyBetterAuthJwt(token: string) {
-  const { payload } = await jwtVerify(token, getJwks(), {
+  const verifyOpts = {
     issuer: env.betterAuthUrl,
     audience: env.betterAuthUrl,
-  });
-  return payload;
+  };
+  try {
+    const jwks = await getLocalJwks(false);
+    const { payload } = await jwtVerify(token, jwks, verifyOpts);
+    return payload;
+  } catch {
+    try {
+      const refreshedJwks = await getLocalJwks(true);
+      const { payload } = await jwtVerify(token, refreshedJwks, verifyOpts);
+      return payload;
+    } catch {
+      const { payload } = await jwtVerify(token, getRemoteJwks(), verifyOpts);
+      return payload;
+    }
+  }
 }
 
 export async function authenticateUser(
