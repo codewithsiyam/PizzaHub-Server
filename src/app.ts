@@ -70,7 +70,12 @@ export function createApp() {
   app.use(express.urlencoded({ extended: true, limit: "8mb" }));
 
   // Root & Health endpoints — reports MongoDB as active storage provider
-  app.get("/", (_req, res) => {
+  app.get("/", (req, res) => {
+    const authError = typeof req.query.error === "string" ? req.query.error : "";
+    if (authError && env.clientOrigin) {
+      res.redirect(`${env.clientOrigin}/sign-in?error=${encodeURIComponent(authError)}`);
+      return;
+    }
     res.json({
       ok: true,
       service: "pizzahub-server",
