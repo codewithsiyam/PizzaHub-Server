@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { ObjectId } from "mongodb";
 import { z } from "zod";
 import { usersCol } from "../config/db.js";
 import { authenticateUser, checkBlockedUser } from "../middleware/auth.js";
@@ -32,7 +33,10 @@ router.patch("/", authenticateUser, checkBlockedUser, async (req, res, next) => 
       updates.businessName = parsed.data.businessName;
     }
 
-    await usersCol().updateOne({ id: req.authUser!.id }, { $set: updates });
+    const userFilter = ObjectId.isValid(req.authUser!.id)
+      ? { $or: [{ id: req.authUser!.id }, { _id: new ObjectId(req.authUser!.id) }] }
+      : { id: req.authUser!.id };
+    await usersCol().updateOne(userFilter, { $set: updates });
     res.json({
       user: {
         ...req.authUser!,
