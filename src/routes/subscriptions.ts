@@ -61,6 +61,16 @@ router.post(
         return;
       }
 
+      // Validate that STRIPE_PREMIUM_PRICE_ID is an active recurring Price before creating Checkout
+      const configuredPrice = await stripe.prices.retrieve(env.stripePremiumPriceId);
+      if (!configuredPrice.active || configuredPrice.type !== "recurring") {
+        res.status(400).json({
+          error: "Invalid Subscription Price",
+          message: `STRIPE_PREMIUM_PRICE_ID (${configuredPrice.id}) is type "${configuredPrice.type}". Vendor Premium requires an active recurring Stripe Price ID.`,
+        });
+        return;
+      }
+
       const vendorId = req.authUser!.id;
       const session = await stripe.checkout.sessions.create({
         mode: "subscription",

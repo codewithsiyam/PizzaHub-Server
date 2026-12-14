@@ -8,6 +8,7 @@ import {
   verifyResourceOwnership,
   type AuthenticatedUser,
 } from "../src/middleware/auth.js";
+import { handleStripeWebhook } from "../src/routes/subscriptions.js";
 
 function mockRes() {
   let statusCode = 200;
@@ -84,6 +85,18 @@ async function runTests() {
   const owned = verifyResourceOwnership("other_vendor", { authUser: customerUser } as never, res4 as never);
   assert.equal(owned, false);
   assert.equal(res4.getStatus(), 403);
+
+  // 5. Stripe webhook rejects missing/invalid signature (never accepts unsigned payloads)
+  const res5 = mockRes();
+  await handleStripeWebhook({ headers: {}, body: Buffer.from("{}") } as never, res5 as never);
+  assert.ok([400, 503].includes(res5.getStatus()), "Webhook must reject missing signature or unconfigured secret.");
+
+  const res6 = mockRes();
+  await handleStripeWebhook(
+    { headers: { "stripe-signature": "t=123,v1=invalidsig" }, body: Buffer.from("{}") } as never,
+    res6 as never
+  );
+  assert.ok([400, 503].includes(res6.getStatus()), "Webhook must reject invalid signature.");
 
   console.log("ALL SERVER SECURITY & MIDDLEWARE TESTS PASSED.");
 }

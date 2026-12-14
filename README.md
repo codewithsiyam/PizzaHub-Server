@@ -25,6 +25,17 @@
 ## Environment Variables (`.env`)
 See `.env.example`: `PORT`, `CLIENT_ORIGIN`, `MONGODB_URI`, `MONGODB_DB_NAME`, `BETTER_AUTH_URL`, `BETTER_AUTH_JWKS_URL`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PREMIUM_PRICE_ID`, `IMGBB_API_KEY`, `GEMINI_API_KEY` (optional), `ADMIN_EMAIL`.
 
+## Stripe Vendor Premium Setup
+1. In [Stripe Dashboard](https://dashboard.stripe.com/) (**Test Mode**), go to **Product catalog → + Create product**.
+2. Create a product (e.g., *PizzaHub Vendor Premium*) with **Recurring** pricing (e.g., monthly) — note that one-time prices (such as `price_1UmUt1GlOaLYkETqCCn6JUTI`, which is `type: "one_time"`) are rejected by `mode: "subscription"` validation.
+3. Copy the recurring `price_...` ID into `STRIPE_PREMIUM_PRICE_ID` and your `sk_test_...` key into `STRIPE_SECRET_KEY`.
+4. **Local Webhook Testing (Stripe CLI):**
+   ```bash
+   stripe listen --forward-to http://localhost:5000/api/subscriptions/webhook
+   ```
+   Copy the printed `whsec_...` into `STRIPE_WEBHOOK_SECRET`.
+5. **Production Webhook:** Register `https://<your-server>/api/subscriptions/webhook` for `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.updated`, and `customer.subscription.deleted`.
+
 ## Local Development & Scripts
 ```bash
 npm install
