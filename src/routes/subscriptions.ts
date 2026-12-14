@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import crypto from "crypto";
+import { ObjectId } from "mongodb";
 import Stripe from "stripe";
 import { env } from "../config/env.js";
 import { menuItemsCol, transactionsCol, usersCol } from "../config/db.js";
@@ -169,8 +170,12 @@ export async function handleStripeWebhook(req: Request, res: Response): Promise<
           { upsert: true }
         );
 
+        const userFilter = ObjectId.isValid(vendorId)
+          ? { $or: [{ id: vendorId }, { _id: new ObjectId(vendorId) }] }
+          : { id: vendorId };
+
         await usersCol().updateOne(
-          { id: vendorId },
+          userFilter,
           {
             $set: {
               subscriptionPlan: "premium",
