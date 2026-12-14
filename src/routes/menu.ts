@@ -169,8 +169,8 @@ router.get("/vendor/mine", authenticateUser, checkBlockedUser, requireVendor, as
   }
 });
 
-// Authenticated: ImgBB server-side upload (IMGBB_API_KEY never exposed to client)
-router.post("/upload/imgbb", authenticateUser, checkBlockedUser, async (req, res, next) => {
+// Vendor-only: ImgBB server-side upload (IMGBB_API_KEY never exposed to client)
+router.post("/upload/imgbb", authenticateUser, checkBlockedUser, requireVendor, async (req, res, next) => {
   try {
     if (!env.imgbbApiKey) {
       res.status(503).json({
@@ -278,11 +278,21 @@ router.patch("/vendor/:id", authenticateUser, checkBlockedUser, requireVendor, a
     }
 
     const updates: Partial<MenuItemDoc> = { updatedAt: new Date().toISOString() };
+    const contentChanged =
+      (parsed.data.itemName && parsed.data.itemName !== existing.itemName) ||
+      (parsed.data.category && parsed.data.category !== existing.category) ||
+      (parsed.data.description && parsed.data.description !== existing.description) ||
+      (parsed.data.price !== undefined && parsed.data.price !== existing.price);
+
     if (parsed.data.itemName) updates.itemName = parsed.data.itemName;
     if (parsed.data.category) updates.category = parsed.data.category;
     if (parsed.data.description) updates.description = parsed.data.description;
     if (parsed.data.price !== undefined) updates.price = parsed.data.price;
     if (parsed.data.location) updates.location = parsed.data.location;
+
+    if (contentChanged && existing.status === "approved" && !parsed.data.availabilityAction) {
+      updates.status = "pending";
+    }
 
     if (parsed.data.availabilityAction === "deactivate" && existing.status === "approved") {
       updates.status = "inactive";

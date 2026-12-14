@@ -68,7 +68,7 @@ router.post(
         customer_email: req.authUser!.email,
         metadata: { vendorId, plan: "premium" },
         subscription_data: { metadata: { vendorId, plan: "premium" } },
-        success_url: `${env.clientOrigin}/payment-success`,
+        success_url: `${env.clientOrigin}/payment-success?session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: `${env.clientOrigin}/payment-cancel`,
       });
 
@@ -216,6 +216,10 @@ export async function handleStripeWebhook(req: Request, res: Response): Promise<
             updatedAt: now,
           },
         }
+      );
+      await transactionsCol().updateOne(
+        { stripeSubscriptionId: sub.id },
+        { $addToSet: { processedEventIds: event.id }, $set: { updatedAt: now } }
       );
     } else if (event.type === "customer.subscription.deleted") {
       const sub = event.data.object as Stripe.Subscription;

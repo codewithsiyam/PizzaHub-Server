@@ -91,19 +91,32 @@ export interface TransactionDoc {
 
 let client: MongoClient | null = null;
 let database: Db | null = null;
+let connectPromise: Promise<Db> | null = null;
 
 export async function connectMongo(): Promise<Db> {
   if (database) return database;
+  if (connectPromise) return connectPromise;
   assertRequiredEnv();
 
-  client = new MongoClient(env.mongodbUri, {
-    serverSelectionTimeoutMS: 8000,
-  });
-  await client.connect();
-  database = client.db(env.mongodbDbName);
-  await database.command({ ping: 1 });
-  await ensureIndexes(database);
-  return database;
+  connectPromise = (async () => {
+    try {
+      client = new MongoClient(env.mongodbUri, {
+        serverSelectionTimeoutMS: 8000,
+        maxPoolSize: 15,
+      });
+      await client.connect();
+      const db = client.db(env.mongodbDbName);
+      await db.command({ ping: 1 });
+      await ensureIndexes(db);
+      database = db;
+      return db;
+    } catch (err) {
+      connectPromise = null;
+      throw err;
+    }
+  })();
+
+  return connectPromise;
 }
 
 export function getDb(): Db {
@@ -151,7 +164,7 @@ async function ensureIndexes(db: Db): Promise<void> {
     db.collection("orders").createIndex({ vendorId: 1, status: 1, createdAt: -1 }),
     db.collection("orders").createIndex(
       { customerId: 1, itemId: 1, deliveryDate: 1 },
-      { partialFilterExpression: { status: { $in: ["pending", "accepted"] } } }
+      { unique: true, partialFilterExpression: { status: { $in: ["pending", "accepted"] } } }
     ),
     db.collection("transactions").createIndex({ id: 1 }, { unique: true }),
     db.collection("transactions").createIndex({ stripeSessionId: 1 }, { unique: true }),

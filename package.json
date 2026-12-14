@@ -10,11 +10,14 @@
     "start": "node dist/server.js",
     "lint": "tsc --noEmit",
     "seed": "tsx scripts/seed.ts",
+    "seed:demo": "tsx scripts/seed.ts",
     "create-admin": "tsx scripts/create-admin.ts",
+    "bootstrap:admin": "tsx scripts/create-admin.ts",
     "test": "tsx tests/security-and-webhook.test.ts"
   },
   "dependencies": {
     "@google/genai": "^1.0.0",
+    "better-auth": "^1.2.5",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",

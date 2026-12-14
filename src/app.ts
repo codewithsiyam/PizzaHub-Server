@@ -1,7 +1,9 @@
 import express from "express";
 import cors from "cors";
+import { toNodeHandler } from "better-auth/node";
 import { env } from "./config/env.js";
 import { isMongoConnected } from "./config/db.js";
+import { getAuth } from "./config/auth.js";
 import menuRoutes from "./routes/menu.js";
 import orderRoutes from "./routes/orders.js";
 import subscriptionRoutes, { handleStripeWebhook } from "./routes/subscriptions.js";
@@ -32,6 +34,16 @@ export function createApp() {
       credentials: true,
     })
   );
+
+  // Better Auth handler mounted on Express BEFORE express.json()
+  app.all("/api/auth/*", (req, res, next) => {
+    try {
+      const handler = toNodeHandler(getAuth());
+      return handler(req, res);
+    } catch (err) {
+      next(err);
+    }
+  });
 
   // Stripe webhook MUST receive raw body BEFORE express.json()
   app.post(
