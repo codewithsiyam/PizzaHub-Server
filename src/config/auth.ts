@@ -10,6 +10,12 @@ function createAuthInstance() {
     baseURL: env.betterAuthUrl,
     secret: env.betterAuthSecret || "local-dev-only-change-in-production-32chars",
     trustedOrigins: [env.clientOrigin, env.betterAuthUrl],
+    advanced: {
+      defaultCookieAttributes: {
+        sameSite: env.nodeEnv === "production" ? "none" : "lax",
+        secure: env.nodeEnv === "production",
+      },
+    },
     database: mongodbAdapter(db),
     emailAndPassword: {
       enabled: true,
