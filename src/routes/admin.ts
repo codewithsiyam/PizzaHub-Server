@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { ObjectId } from "mongodb";
 import { z } from "zod";
 import {
   menuItemsCol,
@@ -209,8 +210,16 @@ router.get("/transactions", async (_req, res, next) => {
   try {
     const txs = await transactionsCol().find().sort({ createdAt: -1 }).toArray();
     const vendorIds = Array.from(new Set(txs.map((t) => t.vendorId)));
+    const objectIds = vendorIds.filter((id) => ObjectId.isValid(id)).map((id) => new ObjectId(id));
     const vendors = vendorIds.length
-      ? await usersCol().find({ id: { $in: vendorIds } }).toArray()
+      ? await usersCol()
+          .find({
+            $or: [
+              { id: { $in: vendorIds } },
+              ...(objectIds.length ? [{ _id: { $in: objectIds } }] : []),
+            ],
+          })
+          .toArray()
       : [];
     const vendorMap = new Map(vendors.map((v) => [normalizeUserId(v), v]));
 
