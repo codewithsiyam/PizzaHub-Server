@@ -1,8 +1,6 @@
 import { env } from "./config/env.js";
 import { connectMongo } from "./config/db.js";
-import { createApp } from "./app.js";
-
-const app = createApp();
+import app from "./app.js";
 
 // In local dev / persistent Node hosts (Render, Railway), start the HTTP listener.
 // In Vercel serverless runtime (process.env.VERCEL === "1"), Vercel invokes the exported Express app directly.
