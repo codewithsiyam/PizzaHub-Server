@@ -20,6 +20,7 @@ const router = Router();
 
 const createOrderSchema = z.object({
   itemId: z.string().min(1),
+  quantity: z.coerce.number().int().min(1).max(20).default(1),
   deliveryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Delivery date must be YYYY-MM-DD."),
   deliveryAddress: z.string().trim().min(5).max(300),
   message: z.string().trim().max(500).optional().default(""),
@@ -122,11 +123,17 @@ router.post("/", authenticateUser, checkBlockedUser, requireCustomer, async (req
     }
 
     const now = new Date().toISOString();
+    const quantity = parsed.data.quantity;
+    const unitPrice = Number(item.price);
+    const subtotal = Number((unitPrice * quantity).toFixed(2));
     const order: OrderDoc = {
       id: `ord_${crypto.randomBytes(6).toString("hex")}`,
       itemId: item.id,
       vendorId: item.vendorId,
       customerId: req.authUser!.id,
+      quantity,
+      unitPrice,
+      subtotal,
       deliveryDate: parsed.data.deliveryDate,
       deliveryAddress: parsed.data.deliveryAddress,
       message: parsed.data.message,
