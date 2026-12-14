@@ -78,6 +78,123 @@ async function hydrateOrders(orders: OrderDoc[]) {
   });
 }
 
+const cartOrderSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        itemId: z.string().min(1),
+        quantity: z.coerce.number().int().min(1).max(20),
+      })
+    )
+    .min(1, "Cart must contain at least one item.")
+    .max(25),
+  deliveryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Delivery date must be YYYY-MM-DD."),
+  deliveryAddress: z.string().trim().min(5).max(300),
+  message: z.string().trim().max(500).optional().default(""),
+});
+
+// Customer-only: Multi-product Cart Checkout (Cash on Delivery only, grouped by Vendor)
+router.post("/cart", authenticateUser, checkBlockedUser, requireCustomer, async (req, res, next) => {
+  try {
+    const parsed = cartOrderSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Validation Error",
+        message: parsed.error.issues[0]?.message || "Invalid cart order details.",
+      });
+      return;
+    }
+
+    const itemIds = Array.from(new Set(parsed.data.items.map((i) => i.itemId)));
+    const dbItems = await menuItemsCol().find({ id: { $in: itemIds } }).toArray();
+    const itemMap = new Map(dbItems.map((i) => [i.id, i]));
+
+    // Validate availability, ownership, and group by vendorId
+    const byVendor = new Map<
+      string,
+      Array<{
+        itemId: string;
+        itemName: string;
+        image?: string;
+        quantity: number;
+        unitPrice: number;
+        lineSubtotal: number;
+      }>
+    >();
+
+    for (const entry of parsed.data.items) {
+      const dbItem = itemMap.get(entry.itemId);
+      if (!dbItem || dbItem.status !== "approved") {
+        res.status(400).json({
+          error: "Unavailable Item",
+          message: "One or more items in your cart are unavailable or awaiting Admin approval.",
+        });
+        return;
+      }
+      if (dbItem.vendorId === req.authUser!.id) {
+        res.status(403).json({
+          error: "Forbidden",
+          message: "You cannot order your own menu item.",
+        });
+        return;
+      }
+      const unitPrice = Number(dbItem.price);
+      const lineSubtotal = Number((unitPrice * entry.quantity).toFixed(2));
+      const list = byVendor.get(dbItem.vendorId) || [];
+      list.push({
+        itemId: dbItem.id,
+        itemName: dbItem.itemName,
+        image: dbItem.images[0],
+        quantity: entry.quantity,
+        unitPrice,
+        lineSubtotal,
+      });
+      byVendor.set(dbItem.vendorId, list);
+    }
+
+    const now = new Date().toISOString();
+    const createdOrders: OrderDoc[] = [];
+
+    for (const [vendorId, vendorItems] of byVendor.entries()) {
+      const totalQty = vendorItems.reduce((s, i) => s + i.quantity, 0);
+      const subtotal = Number(vendorItems.reduce((s, i) => s + i.lineSubtotal, 0).toFixed(2));
+      const primary = vendorItems[0];
+      const order: OrderDoc = {
+        id: `ord_${crypto.randomBytes(6).toString("hex")}`,
+        itemId: primary.itemId,
+        vendorId,
+        customerId: req.authUser!.id,
+        items: vendorItems,
+        quantity: totalQty,
+        unitPrice: primary.unitPrice,
+        subtotal,
+        paymentMethod: "cod",
+        paymentStatus: "unpaid",
+        deliveryDate: parsed.data.deliveryDate,
+        deliveryAddress: parsed.data.deliveryAddress,
+        message: parsed.data.message,
+        status: "pending",
+        statusHistory: [
+          {
+            status: "pending",
+            timestamp: now,
+            actorRole: "customer",
+            note: "Cash on Delivery cart order submitted to kitchen.",
+          },
+        ],
+        createdAt: now,
+        updatedAt: now,
+      };
+      await ordersCol().insertOne(order);
+      createdOrders.push(order);
+    }
+
+    res.status(201).json({ orders: createdOrders });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Customer-only: Create Order (NO Stripe checkout)
 router.post("/", authenticateUser, checkBlockedUser, requireCustomer, async (req, res, next) => {
   try {
@@ -134,6 +251,18 @@ router.post("/", authenticateUser, checkBlockedUser, requireCustomer, async (req
       quantity,
       unitPrice,
       subtotal,
+      items: [
+        {
+          itemId: item.id,
+          itemName: item.itemName,
+          image: item.images[0],
+          quantity,
+          unitPrice,
+          lineSubtotal: subtotal,
+        },
+      ],
+      paymentMethod: "cod",
+      paymentStatus: "unpaid",
       deliveryDate: parsed.data.deliveryDate,
       deliveryAddress: parsed.data.deliveryAddress,
       message: parsed.data.message,
