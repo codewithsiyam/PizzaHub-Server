@@ -432,4 +432,50 @@ router.patch("/:id/status", authenticateUser, checkBlockedUser, requireVendor, a
   }
 });
 
+// Vendor-only: Mark an accepted Cash on Delivery order as collected
+router.patch(
+  "/:id/payment-collected",
+  authenticateUser,
+  checkBlockedUser,
+  requireVendor,
+  async (req, res, next) => {
+    try {
+      const order = await ordersCol().findOne({ id: req.params.id });
+      if (!order) {
+        res.status(404).json({ error: "Not Found", message: "Order not found." });
+        return;
+      }
+      if (!verifyResourceOwnership(order.vendorId, req, res)) {
+        return;
+      }
+      if (order.status !== "accepted") {
+        res.status(400).json({
+          error: "Invalid State",
+          message: "Only accepted orders can be marked as Cash on Delivery collected.",
+        });
+        return;
+      }
+      const now = new Date().toISOString();
+      await ordersCol().updateOne(
+        { id: order.id },
+        {
+          $set: { paymentStatus: "collected", updatedAt: now },
+          $push: {
+            statusHistory: {
+              status: order.status,
+              timestamp: now,
+              actorRole: "vendor",
+              note: "Cash on Delivery payment collected.",
+            },
+          },
+        }
+      );
+      const updated = await ordersCol().findOne({ id: order.id });
+      res.json({ order: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 export default router;

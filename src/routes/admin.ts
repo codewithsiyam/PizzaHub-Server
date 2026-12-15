@@ -244,4 +244,51 @@ router.get("/transactions", async (_req, res, next) => {
   }
 });
 
+// Read-Only All Customer Orders for Admin monitoring
+router.get("/orders", async (_req, res, next) => {
+  try {
+    const orders = await ordersCol().find().sort({ createdAt: -1 }).toArray();
+    const itemIds = Array.from(new Set(orders.map((o) => o.itemId)));
+    const userIds = Array.from(new Set(orders.flatMap((o) => [o.vendorId, o.customerId])));
+    const objIds = userIds.filter((id) => ObjectId.isValid(id)).map((id) => new ObjectId(id));
+
+    const [items, users] = await Promise.all([
+      itemIds.length ? menuItemsCol().find({ id: { $in: itemIds } }).toArray() : [],
+      userIds.length
+        ? usersCol()
+            .find({
+              $or: [
+                { id: { $in: userIds } },
+                ...(objIds.length ? [{ _id: { $in: objIds } }] : []),
+              ],
+            })
+            .toArray()
+        : [],
+    ]);
+
+    const itemMap = new Map(items.map((i) => [i.id, i]));
+    const userMap = new Map(users.map((u) => [normalizeUserId(u), u]));
+
+    res.json({
+      orders: orders.map((o) => {
+        const item = itemMap.get(o.itemId);
+        const vendor = userMap.get(o.vendorId);
+        const customer = userMap.get(o.customerId);
+        return {
+          ...o,
+          item: item ? { id: item.id, itemName: item.itemName, price: item.price } : null,
+          vendor: vendor
+            ? { id: normalizeUserId(vendor), businessName: vendor.businessName || vendor.name }
+            : null,
+          customer: customer
+            ? { id: normalizeUserId(customer), name: customer.name, email: customer.email }
+            : null,
+        };
+      }),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 export default router;
