@@ -47,3 +47,11 @@ npm test             # Security & middleware unit tests
 npm run seed         # Seed demo vendors (Free plan) & 6 approved demo items
 npm run create-admin # Promote an existing Better Auth user to admin via CLI
 ```
+
+## Phase 2 Extensions (All Additive)
+- **Customer experience:** dish option groups with server-side pricing, coupon/offer codes, Slice Points loyalty wallet (100 pts = $1, 50% cap), delivery time slots, gift orders, order chat, animated prep-stage tracker, verified reviews, nutrition/allergen/ingredient display, SSE order stream with polling fallback.
+- **Vendor studio:** storefront settings (story, cover, hours, closed days, delivery zones, up to 5 offers, Open/Closed, optional auto-accept), sold-out-today toggles, bulk menu actions, review replies, richer analytics (AOV, repeat rate, cancellation rate, peak hours, 7/30/90-day range), kitchen ticket printing, CSV exports.
+- **Admin console:** review moderation queue, vendor compliance overview, global search, 7/30/90-day overview range, moderation history, CSV exports.
+- **Guardrails preserved:** exactly 6 pizza categories; roles customer/vendor/admin; Free vendors capped at 3 active approved items; Stripe only for Vendor Premium subscriptions; order statuses only `pending`/`accepted`/`rejected`/`cancelled`; new menu items always start `pending`; data limited to `user`, `menuItems`, `orders`, `transactions` collections.
+- **API reference:** see [`docs/API.md`](./docs/API.md). **CI:** `.github/workflows/ci.yml` runs type-check and security/webhook tests.
+

@@ -3,12 +3,15 @@ import crypto from "crypto";
 import { z } from "zod";
 import {
   menuItemsCol,
+  ordersCol,
   usersCol,
   normalizeUserId,
   PIZZA_CATEGORIES,
   type MenuItemDoc,
   type MenuItemReview,
+  type MenuOptionGroup,
   type UserDoc,
+  type VendorOffer,
 } from "../config/db.js";
 import { env } from "../config/env.js";
 import {
@@ -23,6 +26,51 @@ import {
 const router = Router();
 
 const IMGBB_URL_REGEX = /^https:\/\/(i\.ibb\.co|ibb\.co)\/.+/i;
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+const optionChoiceSchema = z.object({
+  id: z.string().trim().max(60).optional(),
+  label: z.string().trim().min(1).max(40),
+  priceDelta: z.coerce.number().min(-100).max(500).optional().default(0),
+});
+
+const optionGroupSchema = z.object({
+  id: z.string().trim().max(60).optional(),
+  name: z.string().trim().min(1).max(40),
+  required: z.boolean().optional().default(false),
+  maxSelections: z.coerce.number().int().min(1).max(10).optional(),
+  choices: z.array(optionChoiceSchema).min(1).max(12),
+});
+
+function normalizeOptions(groups: z.infer<typeof optionGroupSchema>[] | undefined): MenuOptionGroup[] | undefined {
+  if (!groups) return undefined;
+  const seen = new Set<string>();
+  return groups.map((g) => {
+    let gid = g.id || `optg_${crypto.randomBytes(4).toString("hex")}`;
+    while (seen.has(gid)) gid = `optg_${crypto.randomBytes(4).toString("hex")}`;
+    seen.add(gid);
+    return {
+      id: gid,
+      name: g.name,
+      required: Boolean(g.required),
+      ...(g.maxSelections ? { maxSelections: g.maxSelections } : {}),
+      choices: g.choices.map((c) => {
+        let cid = c.id || `optc_${crypto.randomBytes(4).toString("hex")}`;
+        while (seen.has(cid)) cid = `optc_${crypto.randomBytes(4).toString("hex")}`;
+        seen.add(cid);
+        return { id: cid, label: c.label, priceDelta: Number(c.priceDelta || 0) };
+      }),
+    };
+  });
+}
+
+const itemExtrasSchema = {
+  options: z.array(optionGroupSchema).max(4).optional(),
+  calories: z.coerce.number().int().min(0).max(5000).optional(),
+  allergens: z.array(z.string().trim().min(1).max(30)).max(12).optional(),
+  ingredients: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
+  soldOutDates: z.array(z.string().regex(DATE_REGEX, "Sold-out dates must be YYYY-MM-DD.")).max(45).optional(),
+};
 
 const createMenuSchema = z.object({
   itemName: z.string().trim().min(2).max(120),
@@ -37,6 +85,7 @@ const createMenuSchema = z.object({
   prepTimeMinutes: z.coerce.number().int().min(5).max(180).optional(),
   isVegetarian: z.boolean().optional(),
   isSpicy: z.boolean().optional(),
+  ...itemExtrasSchema,
 });
 
 const updateMenuSchema = z.object({
@@ -54,12 +103,57 @@ const updateMenuSchema = z.object({
   isVegetarian: z.boolean().optional(),
   isSpicy: z.boolean().optional(),
   availabilityAction: z.enum(["activate", "deactivate"]).optional(),
+  ...itemExtrasSchema,
 });
 
 const reviewSchema = z.object({
   rating: z.coerce.number().int().min(1).max(5),
   comment: z.string().trim().max(600).optional().default(""),
 });
+
+const vendorReplySchema = z.object({
+  text: z.string().trim().min(2, "Reply must be at least 2 characters.").max(400),
+});
+
+function findVendorById(vendorId: string): Promise<UserDoc | null> {
+  return usersCol()
+    .find({ role: "vendor" })
+    .toArray()
+    .then((list) => list.find((v) => normalizeUserId(v) === vendorId || v.id === vendorId) || null);
+}
+
+function publicOffers(vendor: UserDoc | null): VendorOffer[] {
+  if (!vendor?.offers) return [];
+  return vendor.offers
+    .filter((o) => o.active && (!o.expiresAt || new Date(o.expiresAt).getTime() >= Date.now()))
+    .map((o) => ({
+      id: o.id,
+      code: o.code,
+      title: o.title,
+      description: o.description || "",
+      kind: o.kind,
+      value: o.value,
+      minSubtotal: o.minSubtotal || 0,
+      active: true,
+      expiresAt: o.expiresAt || null,
+    }));
+}
+
+function computeIsOpen(storefront: UserDoc["storefront"]): boolean {
+  if (!storefront?.openTime || !storefront?.closeTime) return true;
+  const [oh, om] = storefront.openTime.split(":").map(Number);
+  const [ch, cm] = storefront.closeTime.split(":").map(Number);
+  if (![oh, om, ch, cm].every((n) => Number.isFinite(n))) return true;
+  const dhaka = new Date(Date.now() + 6 * 60 * 60 * 1000);
+  const day = dhaka.getUTCDay();
+  if ((storefront.closedDays || []).includes(day)) return false;
+  const open = oh * 60 + om;
+  const close = ch * 60 + cm;
+  const current = dhaka.getUTCHours() * 60 + dhaka.getUTCMinutes();
+  if (open === close) return true;
+  if (close < open) return current >= open || current < close;
+  return current >= open && current < close;
+}
 
 function publicItemView(item: MenuItemDoc & { vendor?: unknown }) {
   const { reviews: _reviews, ...rest } = item;
@@ -289,10 +383,12 @@ router.post("/vendor", authenticateUser, checkBlockedUser, requireVendor, async 
     }
 
     const now = new Date().toISOString();
+    const { options, ...rest } = parsed.data;
     const doc: MenuItemDoc = {
       id: `menu_${crypto.randomBytes(6).toString("hex")}`,
       vendorId: req.authUser!.id,
-      ...parsed.data,
+      ...rest,
+      options: normalizeOptions(options),
       status: "pending",
       createdAt: now,
       updatedAt: now,
@@ -300,6 +396,71 @@ router.post("/vendor", authenticateUser, checkBlockedUser, requireVendor, async 
 
     await menuItemsCol().insertOne(doc);
     res.status(201).json({ item: doc });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Vendor: Bulk menu actions (activate / deactivate / delete own items)
+router.post("/vendor/bulk-action", authenticateUser, checkBlockedUser, requireVendor, async (req, res, next) => {
+  try {
+    const bulkSchema = z.object({
+      ids: z.array(z.string().min(1)).min(1).max(50),
+      action: z.enum(["activate", "deactivate", "delete"]),
+    });
+    const parsed = bulkSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Validation Error",
+        message: parsed.error.issues[0]?.message || "Invalid bulk action payload.",
+      });
+      return;
+    }
+    const vendorId = req.authUser!.id;
+    const isPremium = req.authUser!.subscriptionPlan === "premium";
+    const items = await menuItemsCol().find({ id: { $in: parsed.data.ids }, vendorId }).toArray();
+    const itemMap = new Map(items.map((i) => [i.id, i]));
+    const now = new Date().toISOString();
+    const skipped: { id: string; reason: string }[] = [];
+    let updated = 0;
+    let activeCount = await menuItemsCol().countDocuments({ vendorId, status: "approved" });
+
+    for (const id of parsed.data.ids) {
+      const item = itemMap.get(id);
+      if (!item) {
+        skipped.push({ id, reason: "Item not found or not owned by your kitchen." });
+        continue;
+      }
+      if (parsed.data.action === "delete") {
+        await menuItemsCol().deleteOne({ id: item.id });
+        if (item.status === "approved") activeCount = Math.max(0, activeCount - 1);
+        updated++;
+      } else if (parsed.data.action === "deactivate") {
+        if (item.status !== "approved") {
+          skipped.push({ id, reason: "Only approved (active) dishes can be deactivated." });
+          continue;
+        }
+        await menuItemsCol().updateOne({ id: item.id }, { $set: { status: "inactive", updatedAt: now } });
+        activeCount = Math.max(0, activeCount - 1);
+        updated++;
+      } else {
+        if (item.status !== "inactive") {
+          skipped.push({ id, reason: "Only inactive dishes can be activated." });
+          continue;
+        }
+        if (!isPremium && activeCount >= 3) {
+          skipped.push({
+            id,
+            reason: "Free vendors may have at most 3 active menu items. Upgrade to Premium for unlimited items.",
+          });
+          continue;
+        }
+        await menuItemsCol().updateOne({ id: item.id }, { $set: { status: "approved", updatedAt: now } });
+        activeCount++;
+        updated++;
+      }
+    }
+    res.json({ updated, skipped });
   } catch (err) {
     next(err);
   }
@@ -325,11 +486,16 @@ router.patch("/vendor/:id", authenticateUser, checkBlockedUser, requireVendor, a
     }
 
     const updates: Partial<MenuItemDoc> = { updatedAt: new Date().toISOString() };
+    const normalizedOptions = parsed.data.options !== undefined ? normalizeOptions(parsed.data.options) : undefined;
+    const optionsChanged =
+      normalizedOptions !== undefined &&
+      JSON.stringify(normalizedOptions) !== JSON.stringify(existing.options || []);
     const contentChanged =
       (parsed.data.itemName && parsed.data.itemName !== existing.itemName) ||
       (parsed.data.category && parsed.data.category !== existing.category) ||
       (parsed.data.description && parsed.data.description !== existing.description) ||
-      (parsed.data.price !== undefined && parsed.data.price !== existing.price);
+      (parsed.data.price !== undefined && parsed.data.price !== existing.price) ||
+      optionsChanged;
 
     if (parsed.data.itemName) updates.itemName = parsed.data.itemName;
     if (parsed.data.category) updates.category = parsed.data.category;
@@ -340,6 +506,13 @@ router.patch("/vendor/:id", authenticateUser, checkBlockedUser, requireVendor, a
     if (parsed.data.prepTimeMinutes !== undefined) updates.prepTimeMinutes = parsed.data.prepTimeMinutes;
     if (parsed.data.isVegetarian !== undefined) updates.isVegetarian = parsed.data.isVegetarian;
     if (parsed.data.isSpicy !== undefined) updates.isSpicy = parsed.data.isSpicy;
+    if (normalizedOptions !== undefined) updates.options = normalizedOptions;
+    if (parsed.data.calories !== undefined) updates.calories = parsed.data.calories;
+    if (parsed.data.allergens !== undefined) updates.allergens = parsed.data.allergens;
+    if (parsed.data.ingredients !== undefined) updates.ingredients = parsed.data.ingredients;
+    if (parsed.data.soldOutDates !== undefined) {
+      updates.soldOutDates = Array.from(new Set(parsed.data.soldOutDates)).sort().slice(-45);
+    }
 
     if (contentChanged && existing.status === "approved" && !parsed.data.availabilityAction) {
       updates.status = "pending";
@@ -419,6 +592,7 @@ router.get("/vendor/:vendorId/profile", async (req, res, next) => {
       ? Number((rated.reduce((s, i) => s + (i.rating || 0), 0) / rated.length).toFixed(2))
       : 0;
     const locations = Array.from(new Set(items.map((i) => i.location)));
+    const storefront = vendorDoc.storefront || {};
     res.json({
       vendor: {
         id: vendorId,
@@ -429,6 +603,19 @@ router.get("/vendor/:vendorId/profile", async (req, res, next) => {
         locations,
         avgRating,
         totalItems: items.length,
+        isOpen: computeIsOpen(vendorDoc.storefront),
+        storefront: {
+          tagline: storefront.tagline || "",
+          story: storefront.story || "",
+          coverImage: storefront.coverImage || "",
+          openTime: storefront.openTime || "",
+          closeTime: storefront.closeTime || "",
+          closedDays: storefront.closedDays || [],
+          deliveryZones: storefront.deliveryZones || [],
+          instagram: storefront.instagram || "",
+        },
+        offers: publicOffers(vendorDoc),
+        autoAcceptOrders: Boolean(vendorDoc.autoAcceptOrders),
       },
       items: enriched.map(publicItemView),
     });
@@ -452,9 +639,19 @@ router.get("/:id", authenticateUser, checkBlockedUser, async (req, res, next) =>
       return;
     }
     const [enriched] = await enrichWithVendors([item]);
+    const vendorDoc = await findVendorById(item.vendorId);
+    const publicVendor = vendorDoc
+      ? {
+          ...(enriched.vendor || {}),
+          isOpen: computeIsOpen(vendorDoc.storefront),
+          tagline: vendorDoc.storefront?.tagline || "",
+          offers: publicOffers(vendorDoc),
+        }
+      : enriched.vendor;
     res.json({
       item: {
         ...enriched,
+        vendor: publicVendor,
         rating: item.rating || 0,
         ratingCount: item.ratingCount || 0,
         reviews: [...(item.reviews || [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
@@ -484,14 +681,20 @@ router.post("/:id/reviews", authenticateUser, checkBlockedUser, requireCustomer,
     const customerId = req.authUser!.id;
     const existing = (item.reviews || []).find((r) => r.customerId === customerId);
     const now = new Date().toISOString();
+    const purchased = await ordersCol().findOne({
+      customerId,
+      status: "accepted",
+      $or: [{ itemId: item.id }, { "items.itemId": item.id }],
+    });
     const review: MenuItemReview = {
       id: existing?.id || `rev_${crypto.randomBytes(6).toString("hex")}`,
       customerId,
       customerName: req.authUser!.name || "PizzaHub Guest",
       rating: parsed.data.rating,
       comment: parsed.data.comment,
-      verified: existing?.verified,
+      verified: Boolean(existing?.verified || purchased),
       createdAt: existing?.createdAt || now,
+      ...(existing?.vendorReply ? { vendorReply: existing.vendorReply } : {}),
     };
     const reviews = existing
       ? (item.reviews || []).map((r) => (r.customerId === customerId ? review : r))
@@ -510,6 +713,41 @@ router.post("/:id/reviews", authenticateUser, checkBlockedUser, requireCustomer,
       ratingCount,
       reviews: [...reviews].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Vendor: Reply to a review left on their own dish (one reply per review)
+router.post("/:id/reviews/:reviewId/reply", authenticateUser, checkBlockedUser, requireVendor, async (req, res, next) => {
+  try {
+    const parsed = vendorReplySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Validation Error",
+        message: parsed.error.issues[0]?.message || "Reply text is required.",
+      });
+      return;
+    }
+    const item = await menuItemsCol().findOne({ id: req.params.id });
+    if (!item) {
+      res.status(404).json({ error: "Not Found", message: "Menu item not found." });
+      return;
+    }
+    if (!verifyResourceOwnership(item.vendorId, req, res)) return;
+    const reviews = item.reviews || [];
+    const target = reviews.find((r) => r.id === req.params.reviewId);
+    if (!target) {
+      res.status(404).json({ error: "Not Found", message: "Review not found." });
+      return;
+    }
+    const vendorReply = { text: parsed.data.text, createdAt: new Date().toISOString() };
+    const updated = reviews.map((r) => (r.id === target.id ? { ...r, vendorReply } : r));
+    await menuItemsCol().updateOne(
+      { id: item.id },
+      { $set: { reviews: updated, updatedAt: new Date().toISOString() } }
+    );
+    res.json({ review: { ...target, vendorReply } });
   } catch (err) {
     next(err);
   }

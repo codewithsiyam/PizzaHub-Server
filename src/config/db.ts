@@ -5,6 +5,8 @@ export type UserRole = "customer" | "vendor" | "admin";
 export type SubscriptionPlan = "free" | "premium";
 export type MenuItemStatus = "pending" | "approved" | "rejected" | "inactive";
 export type OrderStatus = "pending" | "accepted" | "rejected" | "cancelled";
+export type PrepStage = "queued" | "baking" | "packed" | "out_for_delivery";
+export const PREP_STAGES: PrepStage[] = ["queued", "baking", "packed", "out_for_delivery"];
 export type TransactionStatus = "pending" | "paid" | "failed" | "refunded" | "cancelled";
 
 export const PIZZA_CATEGORIES = [
@@ -26,6 +28,20 @@ export interface AddressEntry {
   isDefault?: boolean;
 }
 
+export interface MenuOptionChoice {
+  id: string;
+  label: string;
+  priceDelta: number;
+}
+
+export interface MenuOptionGroup {
+  id: string;
+  name: string;
+  required?: boolean;
+  maxSelections?: number;
+  choices: MenuOptionChoice[];
+}
+
 export interface MenuItemReview {
   id: string;
   customerId: string;
@@ -34,6 +50,40 @@ export interface MenuItemReview {
   comment: string;
   verified?: boolean;
   createdAt: string;
+  vendorReply?: {
+    text: string;
+    createdAt: string;
+  } | null;
+}
+
+export interface MenuModerationEvent {
+  status: MenuItemStatus;
+  note?: string;
+  timestamp: string;
+  actorRole: UserRole;
+}
+
+export interface VendorOffer {
+  id: string;
+  code: string;
+  title: string;
+  description?: string;
+  kind: "percent" | "flat";
+  value: number;
+  minSubtotal?: number;
+  active: boolean;
+  expiresAt?: string | null;
+}
+
+export interface VendorStorefront {
+  tagline?: string;
+  story?: string;
+  coverImage?: string;
+  openTime?: string;
+  closeTime?: string;
+  closedDays?: number[];
+  deliveryZones?: string[];
+  instagram?: string;
 }
 
 export interface UserDoc {
@@ -47,6 +97,10 @@ export interface UserDoc {
   businessName?: string | null;
   phone?: string | null;
   addresses?: AddressEntry[];
+  loyaltyPoints?: number;
+  storefront?: VendorStorefront;
+  offers?: VendorOffer[];
+  autoAcceptOrders?: boolean;
   subscriptionPlan: SubscriptionPlan;
   subscriptionExpiresAt?: string | null;
   subscriptionCancelAtPeriodEnd?: boolean;
@@ -73,9 +127,21 @@ export interface MenuItemDoc {
   ratingCount?: number;
   reviews?: MenuItemReview[];
   moderationNote?: string;
+  moderationHistory?: MenuModerationEvent[];
+  options?: MenuOptionGroup[];
+  calories?: number;
+  allergens?: string[];
+  ingredients?: string[];
+  soldOutDates?: string[];
   isDemoData?: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface OrderSelectedOption {
+  groupName: string;
+  choiceLabel: string;
+  priceDelta: number;
 }
 
 export interface OrderStatusHistoryEntry {
@@ -92,6 +158,28 @@ export interface OrderItemSnapshot {
   quantity: number;
   unitPrice: number;
   lineSubtotal: number;
+  selectedOptions?: OrderSelectedOption[];
+}
+
+export interface OrderMessage {
+  id: string;
+  senderRole: UserRole;
+  senderName: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface OrderGiftInfo {
+  recipientName?: string;
+  recipientPhone?: string;
+  note?: string;
+  hidePrices?: boolean;
+}
+
+export interface PrepStageHistoryEntry {
+  stage: PrepStage;
+  timestamp: string;
+  actorRole: UserRole | "system";
 }
 
 export interface OrderDoc {
@@ -103,12 +191,28 @@ export interface OrderDoc {
   quantity?: number;
   unitPrice?: number;
   subtotal?: number;
+  total?: number;
+  itemsSubtotal?: number;
+  discount?: number;
+  offerDiscount?: number;
+  offerCode?: string;
+  offerTitle?: string;
+  pointsRedeemed?: number;
+  pointsDiscount?: number;
+  pointsEarned?: number;
+  pointsRefunded?: boolean;
+  loyaltyAwarded?: boolean;
   paymentMethod?: "cod";
   paymentStatus?: "unpaid" | "collected";
   deliveryDate: string;
+  deliverySlot?: string;
   deliveryAddress: string;
   message: string;
+  gift?: OrderGiftInfo;
   status: OrderStatus;
+  prepStage?: PrepStage;
+  prepStageHistory?: PrepStageHistoryEntry[];
+  messages?: OrderMessage[];
   statusHistory: OrderStatusHistoryEntry[];
   createdAt: string;
   updatedAt: string;
