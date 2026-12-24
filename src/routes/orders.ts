@@ -28,7 +28,87 @@ const createOrderSchema = z.object({
 
 const vendorDecisionSchema = z.object({
   status: z.enum(["accepted", "rejected"]),
+  note: z.string().trim().max(300).optional(),
 });
+
+function orderRevenue(order: OrderDoc): number {
+  if (typeof order.subtotal === "number") return order.subtotal;
+  return Number(((order.unitPrice || 0) * (order.quantity || 1)).toFixed(2));
+}
+
+function buildVendorAnalytics(orders: OrderDoc[]) {
+  const accepted = orders.filter((o) => o.status === "accepted");
+  const rejected = orders.filter((o) => o.status === "rejected");
+  const decided = accepted.length + rejected.length;
+  const acceptedRevenue = Number(accepted.reduce((s, o) => s + orderRevenue(o), 0).toFixed(2));
+  const codCollected = Number(
+    accepted
+      .filter((o) => o.paymentStatus === "collected")
+      .reduce((s, o) => s + orderRevenue(o), 0)
+      .toFixed(2)
+  );
+  const codPending = Number(
+    accepted
+      .filter((o) => o.paymentStatus !== "collected")
+      .reduce((s, o) => s + orderRevenue(o), 0)
+      .toFixed(2)
+  );
+
+  const days: { date: string; label: string; orders: number; revenue: number }[] = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const iso = d.toISOString().slice(0, 10);
+    const dayOrders = orders.filter((o) => String(o.createdAt).slice(0, 10) === iso);
+    const dayAccepted = dayOrders.filter((o) => o.status === "accepted");
+    days.push({
+      date: iso,
+      label: d.toLocaleDateString("en-US", { weekday: "short" }),
+      orders: dayOrders.length,
+      revenue: Number(dayAccepted.reduce((s, o) => s + orderRevenue(o), 0).toFixed(2)),
+    });
+  }
+
+  const itemCounts = new Map<string, { name: string; quantity: number; revenue: number }>();
+  for (const o of orders) {
+    const lines =
+      o.items && o.items.length
+        ? o.items
+        : [
+            {
+              itemId: o.itemId,
+              itemName: "Menu Item",
+              quantity: o.quantity || 1,
+              lineSubtotal: orderRevenue(o),
+            },
+          ];
+    for (const line of lines) {
+      const cur = itemCounts.get(line.itemId) || { name: line.itemName, quantity: 0, revenue: 0 };
+      cur.quantity += line.quantity;
+      cur.revenue += line.lineSubtotal;
+      cur.name = line.itemName;
+      itemCounts.set(line.itemId, cur);
+    }
+  }
+  const topItems = Array.from(itemCounts.entries())
+    .map(([itemId, v]) => ({
+      itemId,
+      name: v.name,
+      quantity: v.quantity,
+      revenue: Number(v.revenue.toFixed(2)),
+    }))
+    .sort((a, b) => b.quantity - a.quantity)
+    .slice(0, 5);
+
+  return {
+    acceptedRevenue,
+    codCollected,
+    codPending,
+    acceptanceRate: decided ? Math.round((accepted.length / decided) * 100) : 0,
+    daily: days,
+    topItems,
+  };
+}
 
 async function hydrateOrders(orders: OrderDoc[]) {
   const itemIds = Array.from(new Set(orders.map((o) => o.itemId)));
@@ -372,7 +452,33 @@ router.get("/vendor", authenticateUser, checkBlockedUser, requireVendor, async (
         acceptedOrders: orders.filter((o) => o.status === "accepted").length,
         rejectedOrders: orders.filter((o) => o.status === "rejected").length,
       },
+      analytics: buildVendorAnalytics(orders),
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Private: Single order details for its customer, vendor, or admin
+router.get("/:id", authenticateUser, checkBlockedUser, async (req, res, next) => {
+  try {
+    const order = await ordersCol().findOne({ id: req.params.id });
+    if (!order) {
+      res.status(404).json({ error: "Not Found", message: "Order not found." });
+      return;
+    }
+    const viewer = req.authUser!;
+    const canView =
+      viewer.role === "admin" || viewer.id === order.customerId || viewer.id === order.vendorId;
+    if (!canView) {
+      res.status(403).json({
+        error: "Forbidden",
+        message: "You do not have permission to view this order.",
+      });
+      return;
+    }
+    const [hydrated] = await hydrateOrders([order]);
+    res.json({ order: hydrated });
   } catch (err) {
     next(err);
   }
@@ -402,6 +508,11 @@ router.patch("/:id/status", authenticateUser, checkBlockedUser, requireVendor, a
     }
 
     const now = new Date().toISOString();
+    const decisionNote =
+      parsed.data.note ||
+      (parsed.data.status === "accepted"
+        ? "Accepted by partner kitchen."
+        : "Declined by partner kitchen.");
     const result = await ordersCol().findOneAndUpdate(
       { id: order.id, status: "pending" },
       {
@@ -411,10 +522,7 @@ router.patch("/:id/status", authenticateUser, checkBlockedUser, requireVendor, a
             status: parsed.data.status,
             timestamp: now,
             actorRole: "vendor",
-            note:
-              parsed.data.status === "accepted"
-                ? "Accepted by partner kitchen."
-                : "Declined by partner kitchen.",
+            note: decisionNote,
           },
         },
       },

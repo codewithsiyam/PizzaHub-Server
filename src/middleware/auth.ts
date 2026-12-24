@@ -13,6 +13,7 @@ export interface AuthenticatedUser {
   role: UserRole;
   isBlocked: boolean;
   businessName?: string;
+  phone?: string;
   subscriptionPlan: "free" | "premium";
   subscriptionExpiresAt?: string | null;
   subscriptionCancelAtPeriodEnd?: boolean;
@@ -118,6 +119,7 @@ export async function authenticateUser(
       role: (dbUser.role || "customer") as UserRole,
       isBlocked: Boolean(dbUser.isBlocked),
       businessName: dbUser.businessName || undefined,
+      phone: dbUser.phone || undefined,
       subscriptionPlan: dbUser.subscriptionPlan === "premium" ? "premium" : "free",
       subscriptionExpiresAt: dbUser.subscriptionExpiresAt || null,
       subscriptionCancelAtPeriodEnd: Boolean(dbUser.subscriptionCancelAtPeriodEnd),

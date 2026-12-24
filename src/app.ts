@@ -12,9 +12,41 @@ import profileRoutes from "./routes/profile.js";
 import aiRoutes from "./routes/ai.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+function rateLimit(options: { windowMs: number; max: number; keyPrefix: string }) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const key = `${options.keyPrefix}:${ip}`;
+    const now = Date.now();
+    const bucket = rateBuckets.get(key);
+    if (!bucket || bucket.resetAt <= now) {
+      rateBuckets.set(key, { count: 1, resetAt: now + options.windowMs });
+      next();
+      return;
+    }
+    bucket.count += 1;
+    if (bucket.count > options.max) {
+      res.status(429).json({
+        error: "Too Many Requests",
+        message: "Please slow down and try again in a few minutes.",
+      });
+      return;
+    }
+    next();
+  };
+}
+
 export function createApp() {
   const app = express();
   app.set("trust proxy", 1);
+  app.disable("x-powered-by");
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    next();
+  });
 
   const allowedOrigins = new Set(
     [env.clientOrigin, env.betterAuthUrl, "http://localhost:3000", "http://127.0.0.1:3000"].filter(
@@ -101,6 +133,10 @@ export function createApp() {
 
   app.use(express.json({ limit: "8mb" }));
   app.use(express.urlencoded({ extended: true, limit: "8mb" }));
+
+  // Lightweight abuse protection for expensive endpoints
+  app.use("/api/ai", rateLimit({ windowMs: 5 * 60 * 1000, max: 40, keyPrefix: "ai" }));
+  app.use("/api/menu/upload", rateLimit({ windowMs: 5 * 60 * 1000, max: 30, keyPrefix: "upload" }));
 
   // Root & Health endpoints — reports MongoDB as active storage provider
   app.get("/", (req, res) => {

@@ -7,12 +7,15 @@ import {
   normalizeUserId,
   PIZZA_CATEGORIES,
   type MenuItemDoc,
+  type MenuItemReview,
   type UserDoc,
 } from "../config/db.js";
 import { env } from "../config/env.js";
 import {
   authenticateUser,
   checkBlockedUser,
+  requireAdmin,
+  requireCustomer,
   requireVendor,
   verifyResourceOwnership,
 } from "../middleware/auth.js";
@@ -42,8 +45,26 @@ const updateMenuSchema = z.object({
   description: z.string().trim().min(10).max(1200).optional(),
   price: z.coerce.number().positive().max(1000).optional(),
   location: z.string().trim().min(2).max(120).optional(),
+  images: z
+    .array(z.string().url().refine((u) => IMGBB_URL_REGEX.test(u), "Images must be hosted on ImgBB."))
+    .min(1, "At least one ImgBB-hosted image is required.")
+    .max(5)
+    .optional(),
+  prepTimeMinutes: z.coerce.number().int().min(5).max(180).optional(),
+  isVegetarian: z.boolean().optional(),
+  isSpicy: z.boolean().optional(),
   availabilityAction: z.enum(["activate", "deactivate"]).optional(),
 });
+
+const reviewSchema = z.object({
+  rating: z.coerce.number().int().min(1).max(5),
+  comment: z.string().trim().max(600).optional().default(""),
+});
+
+function publicItemView(item: MenuItemDoc & { vendor?: unknown }) {
+  const { reviews: _reviews, ...rest } = item;
+  return rest;
+}
 
 async function enrichWithVendors(items: MenuItemDoc[]) {
   const vendorIds = Array.from(new Set(items.map((i) => i.vendorId)));
@@ -79,6 +100,14 @@ router.get("/", async (req, res, next) => {
     const location = typeof req.query.location === "string" ? req.query.location.trim() : "";
     const dietary = typeof req.query.dietary === "string" ? req.query.dietary.trim() : "";
     const featuredOnly = req.query.featuredOnly === "true";
+    const ids =
+      typeof req.query.ids === "string"
+        ? req.query.ids
+            .split(",")
+            .map((v) => v.trim())
+            .filter(Boolean)
+            .slice(0, 60)
+        : [];
     const minPrice = req.query.minPrice ? Number(req.query.minPrice) : undefined;
     const maxPrice = req.query.maxPrice ? Number(req.query.maxPrice) : undefined;
     const sort = typeof req.query.sort === "string" ? req.query.sort : "featured";
@@ -88,10 +117,22 @@ router.get("/", async (req, res, next) => {
     const filter: Record<string, unknown> = { status: "approved" };
     if (search) {
       const rx = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-      filter.$or = [{ itemName: rx }, { description: rx }, { location: rx }, { category: rx }];
+      const matchingVendors = await usersCol()
+        .find({ $or: [{ businessName: rx }, { name: rx }] })
+        .project<{ id?: string; _id?: unknown }>({ id: 1, _id: 1 })
+        .toArray();
+      const vendorIds = matchingVendors.map((v) => normalizeUserId(v as UserDoc)).filter(Boolean);
+      filter.$or = [
+        { itemName: rx },
+        { description: rx },
+        { location: rx },
+        { category: rx },
+        ...(vendorIds.length ? [{ vendorId: { $in: vendorIds } }] : []),
+      ];
     }
     if (category && category !== "all") filter.category = category;
     if (location && location !== "all") filter.location = location;
+    if (ids.length) filter.id = { $in: ids };
     if (dietary === "vegetarian") filter.isVegetarian = true;
     if (dietary === "spicy") filter.isSpicy = true;
     if (Number.isFinite(minPrice) || Number.isFinite(maxPrice)) {
@@ -114,6 +155,12 @@ router.get("/", async (req, res, next) => {
       enriched.sort((a, b) => b.price - a.price);
     } else if (sort === "newest") {
       enriched.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    } else if (sort === "rating") {
+      enriched.sort((a, b) => {
+        const diff = (b.rating || 0) - (a.rating || 0);
+        if (diff !== 0) return diff;
+        return (b.ratingCount || 0) - (a.ratingCount || 0);
+      });
     } else {
       // Featured: Premium vendors first, then newest
       enriched.sort((a, b) => {
@@ -132,7 +179,7 @@ router.get("/", async (req, res, next) => {
     const locations = await menuItemsCol().distinct("location", { status: "approved" });
 
     res.json({
-      items: paged,
+      items: paged.map(publicItemView),
       pagination: { page, limit, total, totalPages },
       locations: (locations as string[]).sort(),
     });
@@ -289,6 +336,10 @@ router.patch("/vendor/:id", authenticateUser, checkBlockedUser, requireVendor, a
     if (parsed.data.description) updates.description = parsed.data.description;
     if (parsed.data.price !== undefined) updates.price = parsed.data.price;
     if (parsed.data.location) updates.location = parsed.data.location;
+    if (parsed.data.images) updates.images = parsed.data.images;
+    if (parsed.data.prepTimeMinutes !== undefined) updates.prepTimeMinutes = parsed.data.prepTimeMinutes;
+    if (parsed.data.isVegetarian !== undefined) updates.isVegetarian = parsed.data.isVegetarian;
+    if (parsed.data.isSpicy !== undefined) updates.isSpicy = parsed.data.isSpicy;
 
     if (contentChanged && existing.status === "approved" && !parsed.data.availabilityAction) {
       updates.status = "pending";
@@ -337,7 +388,56 @@ router.delete("/vendor/:id", authenticateUser, checkBlockedUser, requireVendor, 
   }
 });
 
-// Private: Item Details (authenticated users only)
+// Public: Partner kitchen storefront profile + its approved dishes
+router.get("/vendor/:vendorId/profile", async (req, res, next) => {
+  try {
+    const direct =
+      (await usersCol().findOne({ id: req.params.vendorId })) ||
+      (await usersCol().findOne({ "accounts.accountId": req.params.vendorId }).catch(() => null));
+    const vendorDoc =
+      direct ||
+      (await usersCol()
+        .find({ role: "vendor" })
+        .toArray()
+        .then((list) => list.find((v) => normalizeUserId(v) === req.params.vendorId) || null));
+    if (!vendorDoc || vendorDoc.role !== "vendor") {
+      res.status(404).json({ error: "Not Found", message: "Partner kitchen not found." });
+      return;
+    }
+    if (vendorDoc.isBlocked) {
+      res.status(404).json({ error: "Not Found", message: "Partner kitchen is unavailable." });
+      return;
+    }
+    const vendorId = normalizeUserId(vendorDoc);
+    const items = await menuItemsCol()
+      .find({ vendorId, status: "approved" })
+      .sort({ createdAt: -1 })
+      .toArray();
+    const enriched = await enrichWithVendors(items);
+    const rated = items.filter((i) => (i.ratingCount || 0) > 0);
+    const avgRating = rated.length
+      ? Number((rated.reduce((s, i) => s + (i.rating || 0), 0) / rated.length).toFixed(2))
+      : 0;
+    const locations = Array.from(new Set(items.map((i) => i.location)));
+    res.json({
+      vendor: {
+        id: vendorId,
+        name: vendorDoc.name,
+        businessName: vendorDoc.businessName || vendorDoc.name,
+        image: vendorDoc.image || undefined,
+        subscriptionPlan: vendorDoc.subscriptionPlan === "premium" ? "premium" : "free",
+        locations,
+        avgRating,
+        totalItems: items.length,
+      },
+      items: enriched.map(publicItemView),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Private: Item Details (authenticated users only) — includes reviews
 router.get("/:id", authenticateUser, checkBlockedUser, async (req, res, next) => {
   try {
     const item = await menuItemsCol().findOne({ id: req.params.id });
@@ -352,10 +452,100 @@ router.get("/:id", authenticateUser, checkBlockedUser, async (req, res, next) =>
       return;
     }
     const [enriched] = await enrichWithVendors([item]);
-    res.json({ item: enriched });
+    res.json({
+      item: {
+        ...enriched,
+        rating: item.rating || 0,
+        ratingCount: item.ratingCount || 0,
+        reviews: [...(item.reviews || [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      },
+    });
   } catch (err) {
     next(err);
   }
 });
+
+// Customer: Create or update own review (one per customer per item)
+router.post("/:id/reviews", authenticateUser, checkBlockedUser, requireCustomer, async (req, res, next) => {
+  try {
+    const parsed = reviewSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Validation Error",
+        message: parsed.error.issues[0]?.message || "Rating must be between 1 and 5.",
+      });
+      return;
+    }
+    const item = await menuItemsCol().findOne({ id: req.params.id });
+    if (!item || item.status !== "approved") {
+      res.status(404).json({ error: "Not Found", message: "Menu item is not available for review." });
+      return;
+    }
+    const customerId = req.authUser!.id;
+    const existing = (item.reviews || []).find((r) => r.customerId === customerId);
+    const now = new Date().toISOString();
+    const review: MenuItemReview = {
+      id: existing?.id || `rev_${crypto.randomBytes(6).toString("hex")}`,
+      customerId,
+      customerName: req.authUser!.name || "PizzaHub Guest",
+      rating: parsed.data.rating,
+      comment: parsed.data.comment,
+      verified: existing?.verified,
+      createdAt: existing?.createdAt || now,
+    };
+    const reviews = existing
+      ? (item.reviews || []).map((r) => (r.customerId === customerId ? review : r))
+      : [review, ...(item.reviews || [])];
+    const ratingCount = reviews.length;
+    const rating = Number(
+      (reviews.reduce((sum, r) => sum + r.rating, 0) / Math.max(1, ratingCount)).toFixed(2)
+    );
+    await menuItemsCol().updateOne(
+      { id: item.id },
+      { $set: { reviews, rating, ratingCount, updatedAt: now } }
+    );
+    res.status(201).json({
+      review,
+      rating,
+      ratingCount,
+      reviews: [...reviews].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin: Remove an inappropriate review
+router.delete(
+  "/:id/reviews/:reviewId",
+  authenticateUser,
+  checkBlockedUser,
+  requireAdmin,
+  async (req, res, next) => {
+    try {
+      const item = await menuItemsCol().findOne({ id: req.params.id });
+      if (!item) {
+        res.status(404).json({ error: "Not Found", message: "Menu item not found." });
+        return;
+      }
+      const reviews = (item.reviews || []).filter((r) => r.id !== req.params.reviewId);
+      if (reviews.length === (item.reviews || []).length) {
+        res.status(404).json({ error: "Not Found", message: "Review not found." });
+        return;
+      }
+      const ratingCount = reviews.length;
+      const rating = ratingCount
+        ? Number((reviews.reduce((sum, r) => sum + r.rating, 0) / ratingCount).toFixed(2))
+        : 0;
+      await menuItemsCol().updateOne(
+        { id: item.id },
+        { $set: { reviews, rating, ratingCount, updatedAt: new Date().toISOString() } }
+      );
+      res.json({ deleted: true, rating, ratingCount });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 export default router;

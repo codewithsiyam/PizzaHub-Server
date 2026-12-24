@@ -18,6 +18,24 @@ export const PIZZA_CATEGORIES = [
 
 export type PizzaCategory = (typeof PIZZA_CATEGORIES)[number];
 
+export interface AddressEntry {
+  id: string;
+  label: string;
+  line: string;
+  phone?: string;
+  isDefault?: boolean;
+}
+
+export interface MenuItemReview {
+  id: string;
+  customerId: string;
+  customerName: string;
+  rating: number;
+  comment: string;
+  verified?: boolean;
+  createdAt: string;
+}
+
 export interface UserDoc {
   _id?: unknown;
   id?: string;
@@ -27,6 +45,8 @@ export interface UserDoc {
   role: UserRole;
   isBlocked: boolean;
   businessName?: string | null;
+  phone?: string | null;
+  addresses?: AddressEntry[];
   subscriptionPlan: SubscriptionPlan;
   subscriptionExpiresAt?: string | null;
   subscriptionCancelAtPeriodEnd?: boolean;
@@ -49,6 +69,10 @@ export interface MenuItemDoc {
   prepTimeMinutes?: number;
   isVegetarian?: boolean;
   isSpicy?: boolean;
+  rating?: number;
+  ratingCount?: number;
+  reviews?: MenuItemReview[];
+  moderationNote?: string;
   isDemoData?: boolean;
   createdAt: string;
   updatedAt: string;
