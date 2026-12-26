@@ -202,8 +202,9 @@ export interface OrderDoc {
   pointsEarned?: number;
   pointsRefunded?: boolean;
   loyaltyAwarded?: boolean;
-  paymentMethod?: "cod";
-  paymentStatus?: "unpaid" | "collected";
+  paymentMethod?: "cod" | "stripe";
+  paymentStatus?: "unpaid" | "collected" | "paid";
+  stripeSessionId?: string | null;
   deliveryDate: string;
   deliverySlot?: string;
   deliveryAddress: string;

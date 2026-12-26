@@ -1,7 +1,9 @@
 import { Router } from "express";
 import crypto from "crypto";
 import { ObjectId } from "mongodb";
+import Stripe from "stripe";
 import { z } from "zod";
+import { env } from "../config/env.js";
 import {
   menuItemsCol,
   ordersCol,
@@ -50,6 +52,7 @@ const createOrderSchema = z.object({
   deliverySlot: z.string().trim().max(40).optional().default(""),
   deliveryAddress: z.string().trim().min(5).max(300),
   message: z.string().trim().max(500).optional().default(""),
+  paymentMethod: z.enum(["cod", "stripe"]).optional().default("cod"),
   offerCode: z.string().trim().max(24).optional().default(""),
   redeemPoints: z.coerce.number().int().min(0).max(1000000).optional().default(0),
   gift: giftSchema,
@@ -70,6 +73,7 @@ const cartOrderSchema = z.object({
   deliverySlot: z.string().trim().max(40).optional().default(""),
   deliveryAddress: z.string().trim().min(5).max(300),
   message: z.string().trim().max(500).optional().default(""),
+  paymentMethod: z.enum(["cod", "stripe"]).optional().default("cod"),
   offerCode: z.string().trim().max(24).optional().default(""),
   offerCodes: z.array(z.string().trim().min(1).max(24)).max(5).optional().default([]),
   redeemPoints: z.coerce.number().int().min(0).max(1000000).optional().default(0),
@@ -542,8 +546,9 @@ router.post("/cart", authenticateUser, checkBlockedUser, requireCustomer, async 
         discount: Number((offer.discount + pts.discount).toFixed(2)),
         subtotal: total,
         total,
-        paymentMethod: "cod",
+        paymentMethod: parsed.data.paymentMethod,
         paymentStatus: "unpaid",
+        stripeSessionId: null,
         deliveryDate: parsed.data.deliveryDate,
         deliverySlot: parsed.data.deliverySlot || "",
         deliveryAddress: parsed.data.deliveryAddress,
@@ -580,7 +585,43 @@ router.post("/cart", authenticateUser, checkBlockedUser, requireCustomer, async 
       if (order.status === "accepted") await awardLoyalty(order);
     }
 
-    res.status(201).json({ orders: createdOrders });
+    let checkoutUrl: string | undefined;
+    if (parsed.data.paymentMethod === "stripe" && env.stripeSecretKey) {
+      const stripe = new Stripe(env.stripeSecretKey);
+      const grandTotal = Number(createdOrders.reduce((s, o) => s + (o.total ?? o.subtotal ?? 0), 0).toFixed(2));
+      if (grandTotal > 0) {
+        const session = await stripe.checkout.sessions.create({
+          mode: "payment",
+          customer_email: req.authUser!.email,
+          line_items: [
+            {
+              price_data: {
+                currency: "usd",
+                product_data: { name: `PizzaHub Order (${createdOrders.length} kitchen${createdOrders.length > 1 ? "s" : ""})` },
+                unit_amount: Math.round(grandTotal * 100),
+              },
+              quantity: 1,
+            },
+          ],
+          metadata: {
+            type: "customer_order",
+            customerId: req.authUser!.id,
+            orderIds: createdOrders.map((o) => o.id).join(","),
+          },
+          success_url: `${env.clientOrigin}/dashboard/customer?payment=success&session_id={CHECKOUT_SESSION_ID}`,
+          cancel_url: `${env.clientOrigin}/dashboard/customer?payment=cancelled`,
+        });
+        checkoutUrl = session.url || undefined;
+        if (session.id) {
+          await ordersCol().updateMany(
+            { id: { $in: createdOrders.map((o) => o.id) } },
+            { $set: { stripeSessionId: session.id } }
+          );
+        }
+      }
+    }
+
+    res.status(201).json({ orders: createdOrders, ...(checkoutUrl ? { checkoutUrl } : {}) });
   } catch (err) {
     next(err);
   }

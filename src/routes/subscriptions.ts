@@ -3,7 +3,7 @@ import crypto from "crypto";
 import { ObjectId } from "mongodb";
 import Stripe from "stripe";
 import { env } from "../config/env.js";
-import { menuItemsCol, transactionsCol, usersCol } from "../config/db.js";
+import { menuItemsCol, ordersCol, transactionsCol, usersCol } from "../config/db.js";
 import { authenticateUser, checkBlockedUser, requireVendor } from "../middleware/auth.js";
 
 const router = Router();
@@ -150,8 +150,29 @@ export async function handleStripeWebhook(req: Request, res: Response): Promise<
 
     if (event.type === "checkout.session.completed") {
       const session = event.data.object as Stripe.Checkout.Session;
-      const vendorId = session.metadata?.vendorId;
       const isPaid = session.payment_status === "paid";
+
+      // Customer one-time order payment (optional Stripe mode: "payment")
+      if (session.metadata?.type === "customer_order" && isPaid) {
+        await ordersCol().updateMany(
+          { stripeSessionId: session.id },
+          {
+            $set: { paymentStatus: "paid", updatedAt: now },
+            $push: {
+              statusHistory: {
+                status: "pending",
+                timestamp: now,
+                actorRole: "system",
+                note: "Online Stripe payment confirmed via webhook.",
+              },
+            },
+          }
+        );
+        res.json({ received: true });
+        return;
+      }
+
+      const vendorId = session.metadata?.vendorId;
 
       if (vendorId && isPaid) {
         const subId = typeof session.subscription === "string" ? session.subscription : null;
